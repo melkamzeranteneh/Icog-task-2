@@ -1,0 +1,36 @@
+
+/* Minimal plain CSS replacement for Tailwind utilities used in the app. */
+html, body, #root { height: 100%; margin: 0; padding: 0; font-family: Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial }
+body { background-color: #f8fafc; color: #0f172a }
+.container { max-width: 1000px; margin: 0 auto; padding: 1rem }
+.text-xl { font-size: 1.25rem; }
+.text-2xl { font-size: 1.5rem; }
+.font-medium { font-weight: 500; }
+.font-semibold { font-weight: 600; }
+.bg-white { background: #ffffff }
+.rounded { border-radius: 0.5rem }
+.shadow-sm { box-shadow: 0 1px 2px rgba(0,0,0,0.05) }
+.p-3 { padding: 0.75rem }
+.p-4 { padding: 1rem }
+.space-y-6 > * + * { margin-top: 1.5rem }
+.space-y-3 > * + * { margin-top: 0.75rem }
+.mt-1 { margin-top: 0.25rem }
+.mt-2 { margin-top: 0.5rem }
+.px-3 { padding-left: 0.75rem; padding-right: 0.75rem }
+.py-2 { padding-top: 0.5rem; padding-bottom: 0.5rem }
+.bg-sky-600 { background: #0ea5e9 }
+.bg-emerald-600 { background: #10b981 }
+.bg-indigo-600 { background: #6366f1 }
+.text-white { color: white }
+.text-sm { font-size: 0.875rem }
+.text-slate-600 { color: #475569 }
+.flex { display: flex }
+.items-center { align-items: center }
+.justify-between { justify-content: space-between }
+.space-x-4 > * + * { margin-left: 1rem }
+.w-full { width: 100% }
+.border { border: 1px solid #e6eef7 }
+.rounded { border-radius: 0.5rem }
+.block { display: block }
+.font-medium { font-weight: 500 }
+

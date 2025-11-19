@@ -1,0 +1,33 @@
+# Optional / heavy dependencies
+# These packages require newer `pydantic` (v2+) and may be incompatible with
+# the `requirements.txt` core set which pins `pydantic==1.10.x` for FastAPI v0.100.
+#
+# Two supported workflows:
+# 1) Lightweight (default): install only `requirements.txt` (no LangChain).
+#    This keeps `pydantic==1.10.x` and the current FastAPI code unchanged.
+# 2) LangChain / Pydantic-v2: create a separate virtualenv (recommended) and
+#    install the file below which pins `pydantic>=2.7.4` and a FastAPI
+#    release that supports Pydantic v2. This avoids conflicts with the
+#    lightweight environment.
+#
+# Example (recommended) to use LangChain in an isolated env (PowerShell):
+# ```powershell
+# python -m venv .venv-langchain
+# .\\.venv-langchain\\Scripts\\Activate.ps1
+# python -m pip install --upgrade pip setuptools wheel
+# python -m pip install -r requirements-optional.txt
+# ```
+#
+# If you prefer to upgrade your current environment instead (not recommended),
+# install `pydantic>=2.7.4` and a FastAPI release that supports Pydantic v2.
+# Be aware this may require code adjustments.
+
+langchain==1.0.7
+# langchain (v1.x) requires pydantic>=2.7.4 (<3.0.0)
+
+# Use a pydantic v2 compatible FastAPI when installing these optional deps.
+# We intentionally do NOT change `requirements.txt` to avoid breaking the
+# lightweight developer experience.
+
+# Optional native packages (install via Conda or ensure MSVC build tools):
+# numpy, etc. Install them only if you can build native wheels or use Conda.

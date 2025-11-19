@@ -1,0 +1,24 @@
+# Requirements curated for LangChain / Pydantic v2 usage
+# Install these in an isolated virtualenv. Do NOT install into the
+# main development venv that uses `requirements.txt` (pydantic v1).
+
+# Pydantic v2 (LangChain and related packages require >=2.7.4)
+pydantic>=2.7.4,<3.0.0
+
+# FastAPI that supports Pydantic v2 (pick a compatible minor version)
+fastapi>=0.101.0
+
+# ASGI server
+uvicorn[standard]==0.22.0
+
+# LangChain and related heavy libraries
+langchain==1.0.7
+langchain-core==1.0.5
+langchain-classic==1.0.0
+langgraph==1.0.3
+
+# pydantic-settings is often required by these ecosystems
+pydantic-settings==2.12.0
+
+# Optional heavy numerical libs: install via Conda or separately
+# numpy

@@ -1,0 +1,5 @@
+Flask==2.3.3
+Flask-Cors==4.0.0
+
+# Optional: use waitress for production-ready Windows WSGI server
+# waitress==2.1.2
