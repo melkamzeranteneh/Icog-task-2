@@ -1,20 +1,34 @@
-import React, { useEffect } from 'react'
+import React, { useEffect, useState } from 'react'
 import IdeaForm from '../components/forms/IdeaForm'
 import { api } from '../lib/api'
 import { useStore } from '../store/useStore'
 
 export default function Home() {
+  const [quote, setQuote] = useState<string | null>(null)
   const setTasks = useStore((s) => s.setTasks)
   useEffect(() => {
     let mounted = true
     api.getTasks().then((t) => mounted && setTasks(t)).catch(() => {})
+    // fetch initial quote
+    api.getQuote().then((q) => mounted && setQuote(q.quote)).catch(() => {})
     return () => { mounted = false }
   }, [setTasks])
 
   return (
     <div className="space-y-6">
       <section>
-        <h2 className="text-xl font-medium">Add Entry</h2>
+        <div className="flex items-center justify-between">
+          <h2 className="text-xl font-medium">Add Entry</h2>
+          <div>
+            <button className="btn btn-ghost" onClick={() => { api.getQuote().then(q => setQuote(q.quote)).catch(() => {}) }}>🔁 New Quote</button>
+          </div>
+        </div>
+        {quote && (
+          <div className="mt-3 p-3 bg-card rounded shadow-sm">
+            <div className="text-sm font-semibold">💡 Quote</div>
+            <div className="mt-2 text-lg">"{quote}"</div>
+          </div>
+        )}
         <IdeaForm />
       </section>
       <section>

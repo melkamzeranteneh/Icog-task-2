@@ -16,6 +16,7 @@ from app.memory import MemoryStore
 from app.langgraph_workflow import WorkflowExecutor
 from dotenv import load_dotenv
 import os
+from app.llm_dispatcher import create_dispatcher
 
 logging.basicConfig(level=logging.INFO)
 app = Flask(__name__)
@@ -25,21 +26,18 @@ CORS(app)
 load_dotenv(dotenv_path=os.path.join(os.path.dirname(__file__), "..", ".env"))
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 
-# Try to initialize OpenAI client if available and API key provided.
-llm_client = None
-if OPENAI_API_KEY:
-    try:
-        import openai
-        openai.api_key = OPENAI_API_KEY
-        llm_client = openai
-    except Exception:
-        # don't fail startup if openai not installed; workflow will fall back
-        llm_client = None
+# Initialize a dispatcher that will try configured providers (OpenAI, Gemini, Tavily)
+llm_client = create_dispatcher()
+if llm_client:
+    # `create_dispatcher` binds ChatCompletion.create on the returned object
+    app.logger.info("LLM dispatcher initialized with providers: %s", getattr(llm_client, 'providers', []))
+else:
+    app.logger.info("No LLM providers available; behavior will be deterministic")
 
 # Shared memory store file
 MEMORY_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "data", "memory.json"))
 memory = MemoryStore(MEMORY_PATH)
-# Pass optional llm_client (openai module) to the executor; it will
+# Pass optional llm_client (dispatcher) to the executor; it will
 # use it if present, otherwise fall back to deterministic generators.
 executor = WorkflowExecutor(memory=memory, llm_client=llm_client)
 
@@ -119,6 +117,86 @@ def get_memory():
     except Exception as exc:
         logging.exception("Get memory failed")
         return jsonify({"error": str(exc)}), 500
+
+
+@app.route("/quote", methods=["GET"], endpoint="quote")
+def get_quote():
+    try:
+        mem = memory.load()
+        skills = [s.get("name") for s in mem.get("skills", []) if s.get("name")]
+        skills_str = ", ".join(skills)
+        # Prefer LLM-generated quote when available
+        if llm_client:
+            try:
+                prompt = (
+                    "Produce a short (1-2 sentence) inspirational quote encouraging the user "
+                    "to learn, build, and iterate. Tailor it to the user's skills if available. "
+                    f"Skills: {skills_str}\n\nKeep it fresh and motivating."
+                )
+                resp = llm_client.ChatCompletion.create(
+                    model="gpt-3.5-turbo",
+                    messages=[{"role": "user", "content": prompt}],
+                    temperature=0.8,
+                    max_tokens=60,
+                )
+                text = resp["choices"][0]["message"]["content"].strip()
+                return jsonify({"quote": text})
+            except Exception:
+                # fallthrough to fallback quote
+                logging.exception("LLM quote generation failed")
+
+        # deterministic fallback
+        fallback = "Keep experimenting — small projects lead to big growth."
+        return jsonify({"quote": fallback})
+    except Exception as exc:
+        logging.exception("Quote failed")
+        return jsonify({"error": str(exc)}), 500
+
+
+@app.route("/quote", methods=["GET"])
+def get_quote():
+    """Return a short, single-line personalized quote. Use the LLM when available,
+    otherwise return a deterministic fallback.
+    """
+    try:
+        mem = memory.load()
+        # If we have an LLM client and API key, ask it to generate a short quote
+        if llm_client:
+            try:
+                import json
+                mem_summary = json.dumps(mem, ensure_ascii=False)[:2000]
+                prompt = (
+                    "You are a friendly assistant that writes a short inspirational or practical quote "
+                    "(1-2 sentences) personalized to the user's recent skills and activities. "
+                    "Use the user's memory to make it relevant but keep it concise. Return only the quote text."\
+                    f"\n\nUserMemory: {mem_summary}\n"
+                )
+                resp = llm_client.ChatCompletion.create(
+                    model="gpt-3.5-turbo",
+                    messages=[{"role": "user", "content": prompt}],
+                    temperature=0.7,
+                    max_tokens=80,
+                )
+                text = resp["choices"][0]["message"]["content"].strip()
+                return jsonify({"quote": text, "source": "llm"})
+            except Exception:
+                # fall through to deterministic
+                pass
+
+        # Deterministic fallback: pick a quote based on a hash of memory
+        import hashlib, time
+        h = hashlib.sha1(str(mem).encode("utf-8")).hexdigest()
+        choices = [
+            "Small steps every day build big skills.",
+            "Try a tiny project today — finish it and learn more.",
+            "Focus on one feature and make it delightful.",
+            "Document what you learn; it doubles the value of practice.",
+        ]
+        idx = int(h, 16) % len(choices)
+        return jsonify({"quote": choices[idx], "source": "deterministic"})
+    except Exception as exc:
+        logging.exception("Quote generation failed")
+        return jsonify({"quote": "Keep building. Small progress is progress.", "source": "error"})
 
 
 if __name__ == "__main__":

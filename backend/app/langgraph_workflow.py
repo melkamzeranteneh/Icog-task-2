@@ -82,6 +82,12 @@ class WorkflowExecutor:
         )
 
         try:
+            # include a short memory snapshot to help the LLM produce tasks
+            mem = self.memory.load()
+            import json as _json
+            mem_summary = _json.dumps(mem, ensure_ascii=False)[:3000]
+            prompt = prompt + f"\n\nUserMemory: {mem_summary}\n"
+
             resp = self.llm.ChatCompletion.create(
                 model="gpt-3.5-turbo",
                 messages=[{"role": "user", "content": prompt}],
@@ -115,10 +121,11 @@ class WorkflowExecutor:
         # Build execution context from a plain dict (Flask/JSON friendly)
         context: dict = {"intake": dict(intake or {})}
 
-        # Nodes in deterministic order
+        # Nodes in deterministic order. Read memory first so LLMs can use it
+        # to better understand the user's history and preferences.
         nodes = [
-            Node("classification", self._node_classification),
             Node("memory_read", self._node_memory_read),
+            Node("classification", self._node_classification),
             Node("project_recommendation", self._node_project_recommendation),
             Node("task_generation", self._node_task_generation),
             Node("memory_write", self._node_memory_write),
@@ -153,17 +160,24 @@ class WorkflowExecutor:
         if self.llm:
             try:
                 payload_text = (intake.get("title", "") + "\n" + (intake.get("description") or "")).strip()
+                # include a short user memory snapshot to help with classification
+                mem = ctx.get("memory_snapshot") or self.memory.load()
+                import json as _json
+                mem_summary = _json.dumps(mem, ensure_ascii=False)[:2000]
+
                 prompt = (
                     "You are an assistant that extracts intent from a short diary-style "
-                    "note. Return a JSON object with keys: classification (one of 'idea','task','skill','hobby'),"
+                    "note and may use the user's memory/profile to improve classification. "
+                    "Return a JSON object with keys: classification (one of 'idea','task','skill','hobby'),"
                     " title (short), description (longer), and optional metadata (object). Do not include extra text.\n\n"
+                    f"UserMemory: {mem_summary}\n"
                     f"Input:\n{payload_text}\n"
                 )
                 resp = self.llm.ChatCompletion.create(
                     model="gpt-3.5-turbo",
                     messages=[{"role": "user", "content": prompt}],
                     temperature=0.0,
-                    max_tokens=300,
+                    max_tokens=400,
                 )
                 text = resp["choices"][0]["message"]["content"].strip()
                 import json
@@ -227,12 +241,14 @@ class WorkflowExecutor:
         if self.llm:
             try:
                 skill_names = ", ".join([s.get("name") for s in skills if s.get("name")])
+                import json as _json
+                mem_summary = _json.dumps(mem or {}, ensure_ascii=False)[:3000]
                 prompt = (
                     "You are a project recommendation assistant. Given a user's current skills "
                     "and a short diary entry, suggest up to 4 small projects that the user can do "
-                    "to practice or showcase those skills. Return a JSON array (no surrounding text) "
-                    "of objects with keys: id, title, description, estimated_time. Be concise.\n\n"
-                    f"Skills: {skill_names}\nDiary Entry Title: {intake.get('title', '')}\nDiary Entry: {intake.get('description', '')}\n"
+                    "to practice or showcase those skills. Use the user's memory when helpful. "
+                    "Return a JSON array (no surrounding text) of objects with keys: id, title, description, estimated_time. Be concise.\n\n"
+                    f"UserMemory: {mem_summary}\nSkills: {skill_names}\nDiary Entry Title: {intake.get('title', '')}\nDiary Entry: {intake.get('description', '')}\n"
                 )
                 resp = self.llm.ChatCompletion.create(
                     model="gpt-3.5-turbo",
