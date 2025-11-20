@@ -1,10 +1,6 @@
 
-fastapi==0.100.0
-uvicorn[standard]==0.22.0
-pydantic==1.10.12
+fastapi>=0.109.0
+uvicorn[standard]>=0.27.0
+pydantic>=2.9.0
 python-dotenv==1.0.0
-openai==0.28.0
-
-# NOTE: Heavy/optional packages (that may require native builds) were moved to
-# `requirements-optional.txt`. Install them only when you have the native build
-# toolchain available or prefer to use Conda.
+openai>=1.10.0

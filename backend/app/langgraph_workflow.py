@@ -23,8 +23,14 @@ class Node:
 
 
 class WorkflowExecutor:
-    def __init__(self, memory):
+    def __init__(self, memory, llm_client=None):
+        """memory: MemoryStore
+        llm_client: optional OpenAI client module (the `openai` package). If
+        provided the executor will attempt to use it for richer task
+        generation. If not provided, behavior is fully deterministic.
+        """
         self.memory = memory
+        self.llm = llm_client
 
     def _deterministic_id(self, seed: str) -> str:
         # Create deterministic ID from seed using sha1 -> hex -> uuid5-like
@@ -60,6 +66,51 @@ class WorkflowExecutor:
             })
         return tasks
 
+    def _generate_tasks_from_llm(self, title: str, description: str | None) -> list[dict]:
+        """Ask the OpenAI client (if available) to produce a JSON array of
+        short tasks. If anything fails we fall back to the deterministic
+        splitter above.
+        """
+        if not self.llm:
+            return self._generate_tasks_from_text(title, description)
+
+        prompt = (
+            f"You are a task generation assistant. Given the idea or note below, "
+            f"produce a JSON array (no surrounding text) of up to 5 short task objects\n"
+            f"each with keys: id,title,description. Be concise.\n\n"
+            f"Input Title: {title}\nInput Description: {description or ''}\n"
+        )
+
+        try:
+            resp = self.llm.ChatCompletion.create(
+                model="gpt-3.5-turbo",
+                messages=[{"role": "user", "content": prompt}],
+                temperature=0.0,
+                max_tokens=300,
+            )
+            text = resp["choices"][0]["message"]["content"].strip()
+            # Expecting JSON array; try to parse
+            import json
+            parsed = json.loads(text)
+            out = []
+            for i, item in enumerate(parsed[:5]):
+                # Ensure minimal keys and deterministic id if missing
+                tid = item.get("id") or self._deterministic_id(f"task:{title}:{i}")
+                out.append({
+                    "id": tid,
+                    "title": str(item.get("title", "") )[:120],
+                    "description": item.get("description", "")[:1000],
+                    "created_at": datetime.utcnow().isoformat(),
+                    "status": "todo",
+                    "source": "llm",
+                })
+            if out:
+                return out
+        except Exception:
+            # any failure falls back to deterministic generator
+            return self._generate_tasks_from_text(title, description)
+
+
     def run_intake(self, intake: dict) -> dict:
         # Build execution context from a plain dict (Flask/JSON friendly)
         context: dict = {"intake": dict(intake or {})}
@@ -68,6 +119,7 @@ class WorkflowExecutor:
         nodes = [
             Node("classification", self._node_classification),
             Node("memory_read", self._node_memory_read),
+            Node("project_recommendation", self._node_project_recommendation),
             Node("task_generation", self._node_task_generation),
             Node("memory_write", self._node_memory_write),
         ]
@@ -76,25 +128,64 @@ class WorkflowExecutor:
             logger.info("Running node %s", node.name)
             context = node.fn(context)
 
-        # Return primary generated task or a minimal ack
-        if "generated_tasks" in context and context["generated_tasks"]:
-            return context["generated_tasks"][0]
-        return {"id": str(uuid.uuid4()), "title": "ok", "description": None, "created_at": datetime.utcnow().isoformat(), "status": "noop", "source": "workflow"}
+        # Return a rich summary including generated tasks and recommendations
+        resp = {
+            "classification": context.get("classification"),
+            "generated_tasks": context.get("generated_tasks", []),
+            "recommendations": context.get("recommendations", []),
+            "memory": context.get("memory_final", context.get("memory_snapshot")),
+        }
+        # for backward compatibility provide a primary_task shortcut
+        if resp["generated_tasks"]:
+            resp["primary_task"] = resp["generated_tasks"][0]
+        return resp
 
     # Node implementations
     def _node_classification(self, ctx: dict) -> dict:
         intake = ctx["intake"]
+        # If the intake explicitly declares a kind, respect it.
         kind = intake.get("kind")
-        # Deterministic classification: respect declared kind, else classify heuristically
         if kind in {"idea", "task", "skill", "hobby"}:
-            cls = kind
-        else:
-            text = intake.get("title", "") + " " + (intake.get("description") or "")
-            cls = "idea"
-            if "practice" in text.lower() or "learn" in text.lower():
-                cls = "skill"
-            if "watch" in text.lower() or "play" in text.lower():
-                cls = "hobby"
+            ctx["classification"] = kind
+            return ctx
+
+        # If an LLM client is available, prefer it for robust extraction/classification
+        if self.llm:
+            try:
+                payload_text = (intake.get("title", "") + "\n" + (intake.get("description") or "")).strip()
+                prompt = (
+                    "You are an assistant that extracts intent from a short diary-style "
+                    "note. Return a JSON object with keys: classification (one of 'idea','task','skill','hobby'),"
+                    " title (short), description (longer), and optional metadata (object). Do not include extra text.\n\n"
+                    f"Input:\n{payload_text}\n"
+                )
+                resp = self.llm.ChatCompletion.create(
+                    model="gpt-3.5-turbo",
+                    messages=[{"role": "user", "content": prompt}],
+                    temperature=0.0,
+                    max_tokens=300,
+                )
+                text = resp["choices"][0]["message"]["content"].strip()
+                import json
+                parsed = json.loads(text)
+                # update intake fields if provided
+                cls = parsed.get("classification") or "idea"
+                ctx["intake"]["title"] = parsed.get("title", ctx["intake"].get("title"))
+                ctx["intake"]["description"] = parsed.get("description", ctx["intake"].get("description"))
+                ctx["intake"]["metadata"] = parsed.get("metadata", ctx["intake"].get("metadata", {}))
+                ctx["classification"] = cls
+                return ctx
+            except Exception:
+                # fall through to deterministic heuristic
+                pass
+
+        # Deterministic fallback heuristic
+        text = intake.get("title", "") + " " + (intake.get("description") or "")
+        cls = "idea"
+        if "practice" in text.lower() or "learn" in text.lower():
+            cls = "skill"
+        if "watch" in text.lower() or "play" in text.lower():
+            cls = "hobby"
         ctx["classification"] = cls
         return ctx
 
@@ -118,6 +209,87 @@ class WorkflowExecutor:
         elif kind == "hobby":
             name = intake.get("metadata", {}).get("hobby_name") or intake.get("title")
             ctx["hobby_log"] = {"id": self._deterministic_id(f"hobby:{name}:{int(datetime.utcnow().timestamp())}"), "name": name, "notes": intake.get("description"), "logged_at": datetime.utcnow().isoformat()}
+        return ctx
+
+    def _node_project_recommendation(self, ctx: dict) -> dict:
+        """Produce project recommendations based on user's skills and the intake.
+
+        If an LLM client is available, ask it to return a JSON array of up to 4
+        recommended projects. Otherwise use a deterministic template-based
+        fallback so behavior is reproducible.
+        """
+        mem = ctx.get("memory_snapshot", {}) or {}
+        skills = mem.get("skills", [])
+        intake = ctx.get("intake", {})
+        recommendations = []
+
+        # If LLM available, ask it to suggest short projects (JSON array)
+        if self.llm:
+            try:
+                skill_names = ", ".join([s.get("name") for s in skills if s.get("name")])
+                prompt = (
+                    "You are a project recommendation assistant. Given a user's current skills "
+                    "and a short diary entry, suggest up to 4 small projects that the user can do "
+                    "to practice or showcase those skills. Return a JSON array (no surrounding text) "
+                    "of objects with keys: id, title, description, estimated_time. Be concise.\n\n"
+                    f"Skills: {skill_names}\nDiary Entry Title: {intake.get('title', '')}\nDiary Entry: {intake.get('description', '')}\n"
+                )
+                resp = self.llm.ChatCompletion.create(
+                    model="gpt-3.5-turbo",
+                    messages=[{"role": "user", "content": prompt}],
+                    temperature=0.0,
+                    max_tokens=400,
+                )
+                text = resp["choices"][0]["message"]["content"].strip()
+                import json
+                parsed = json.loads(text)
+                out = []
+                for i, item in enumerate(parsed[:4]):
+                    pid = item.get("id") or self._deterministic_id(f"project:{intake.get('title', '')}:{i}")
+                    out.append({
+                        "id": pid,
+                        "title": str(item.get("title", ""))[:140],
+                        "description": item.get("description", "")[:2000],
+                        "estimated_time": item.get("estimated_time", "1-2 weeks"),
+                        "source": "llm",
+                    })
+                if out:
+                    ctx["recommendations"] = out
+                    return ctx
+            except Exception:
+                # fall through to deterministic fallback
+                pass
+
+        # Deterministic fallback: craft simple project suggestions from top skills
+        for i, s in enumerate((skills or [])[:4]):
+            name = s.get("name") or f"Skill{i+1}"
+            pid = self._deterministic_id(f"project:{name}:{i}")
+            title = f"Build a small {name} project"
+            desc = (
+                f"Create a small project to practice {name}. Focus on a minimal demo, README, "
+                "and a short write-up of lessons learned. Aim for clear scope and one main feature."
+            )
+            estimated = "2-7 days"
+            recommendations.append({
+                "id": pid,
+                "title": title,
+                "description": desc,
+                "estimated_time": estimated,
+                "source": "deterministic",
+            })
+
+        # If user has no skills recorded, suggest beginner exploratory projects based on intake
+        if not recommendations:
+            pid = self._deterministic_id(f"project:explore:{intake.get('title','')}")
+            recommendations.append({
+                "id": pid,
+                "title": f"Explore: {intake.get('title','Quick Project')}",
+                "description": "A small exploratory project to try out the idea or learn the basics. Start with a tiny prototype and document findings.",
+                "estimated_time": "1-3 days",
+                "source": "deterministic",
+            })
+
+        ctx["recommendations"] = recommendations
         return ctx
 
     def _node_memory_write(self, ctx: dict) -> dict:

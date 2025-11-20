@@ -16,6 +16,7 @@ export const api = {
   getSkills: async (): Promise<Skill[]> => safeFetch('/skills'),
   getHobbies: async (): Promise<Hobby[]> => safeFetch('/hobbies'),
   getMemory: async (): Promise<Memory> => safeFetch('/memory'),
-  intake: async (payload: { title: string; description?: string; kind: string; metadata?: any }) =>
+  intake: async (payload: { title: string; description?: string; metadata?: any }) =>
     safeFetch('/intake', { method: 'POST', body: JSON.stringify(payload) }),
+  completeTask: async (id: string) => safeFetch(`/tasks/${encodeURIComponent(id)}/complete`, { method: 'POST' }),
 }

@@ -7,7 +7,7 @@ from datetime import datetime
 class IntakeIn(BaseModel):
     title: str = Field(..., min_length=1, max_length=200)
     description: Optional[str] = Field(None, max_length=2000)
-    kind: str = Field(..., regex="^(idea|task|skill|hobby)$")
+    kind: str = Field(..., pattern="^(idea|task|skill|hobby)$")
     metadata: Optional[dict] = None
 
 

@@ -4,18 +4,22 @@ import Home from './pages/Home'
 import SkillsDashboard from './pages/SkillsDashboard'
 import HobbiesDashboard from './pages/HobbiesDashboard'
 import TasksDashboard from './pages/TasksDashboard'
+import Recommendations from './pages/Recommendations'
+import { ToastContainer } from 'react-toastify'
+import 'react-toastify/dist/ReactToastify.css'
 
 export default function App() {
   return (
     <BrowserRouter>
       <div className="container">
         <header className="py-4 flex items-center justify-between">
-          <h1 className="text-2xl font-semibold">Skill & Career Tracker</h1>
+          <h1 className="text-2xl font-semibold">🚀 Skill & Career Tracker</h1>
           <nav className="space-x-4">
-            <Link to="/">Home</Link>
-            <Link to="/skills">Skills</Link>
-            <Link to="/tasks">Tasks</Link>
-            <Link to="/hobbies">Hobbies</Link>
+            <Link className="nav-link" to="/">Home</Link>
+            <Link className="nav-link" to="/skills">Skills</Link>
+            <Link className="nav-link" to="/tasks">Tasks</Link>
+            <Link className="nav-link" to="/hobbies">Hobbies</Link>
+            <Link className="nav-link" to="/recommendations">Recommendations</Link>
           </nav>
         </header>
         <main>
@@ -24,8 +28,10 @@ export default function App() {
             <Route path="/skills" element={<SkillsDashboard />} />
             <Route path="/tasks" element={<TasksDashboard />} />
             <Route path="/hobbies" element={<HobbiesDashboard />} />
+            <Route path="/recommendations" element={<Recommendations />} />
           </Routes>
         </main>
+        <ToastContainer position="top-right" />
       </div>
     </BrowserRouter>
   )
