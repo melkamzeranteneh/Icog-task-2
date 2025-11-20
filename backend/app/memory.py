@@ -7,7 +7,7 @@ corrupting the JSON by writing to a temporary file then replacing it.
 
 import json
 from pathlib import Path
-from threading import Lock
+from threading import RLock
 from typing import Any
 import tempfile
 
@@ -16,7 +16,9 @@ class MemoryStore:
     def __init__(self, path: str):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = Lock()
+        # Use a reentrant lock so callers can safely call load/update from
+        # within other locked contexts without deadlocking.
+        self._lock = RLock()
         # Seed a minimal structure if file missing
         if not self.path.exists():
             self._write_atomic({"skills": [], "tasks": [], "hobbies": [], "preferences": {}})

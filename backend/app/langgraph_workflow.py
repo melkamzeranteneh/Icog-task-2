@@ -51,7 +51,11 @@ class WorkflowExecutor:
                 "description": c[:1000],
                 "created_at": datetime.utcnow().isoformat(),
                 "status": "todo",
-                "source": "auto"
+                "source": "auto",
+                # heuristic difficulty level (1-5) based on sentence length
+                "level": max(1, min(5, int(len(c) / 40) + 1)),
+                # simple type inference
+                "type": "task" if len(c.split()) > 3 else "microtask",
             })
         if not tasks:
             # fallback single task
@@ -62,7 +66,9 @@ class WorkflowExecutor:
                 "description": description,
                 "created_at": datetime.utcnow().isoformat(),
                 "status": "todo",
-                "source": "auto"
+                "source": "auto",
+                "level": 2,
+                "type": "task",
             })
         return tasks
 
@@ -109,6 +115,9 @@ class WorkflowExecutor:
                     "created_at": datetime.utcnow().isoformat(),
                     "status": "todo",
                     "source": "llm",
+                    # allow LLM to suggest 'level' and 'type'
+                    "level": int(item.get("level", 2)) if str(item.get("level", "")).isdigit() else 2,
+                    "type": item.get("type", "task"),
                 })
             if out:
                 return out
@@ -210,8 +219,17 @@ class WorkflowExecutor:
     def _node_task_generation(self, ctx: dict) -> dict:
         kind = ctx["classification"]
         intake = ctx["intake"]
+        # attach a small memory summary for LLM prompts
+        mem = ctx.get("memory_snapshot", {}) or {}
+        skills = mem.get("skills", [])
+        skill_names = ", ".join([s.get("name") for s in skills if s.get("name")])
+        self._memory_for_prompt = f"skills: {skill_names}; tasks_count: {len(mem.get('tasks', []))}"
+
         if kind in ("idea", "task"):
-            tasks = self._generate_tasks_from_text(intake.get("title", ""), intake.get("description"))
+            if self.llm:
+                tasks = self._generate_tasks_from_llm(intake.get("title", ""), intake.get("description"))
+            else:
+                tasks = self._generate_tasks_from_text(intake.get("title", ""), intake.get("description"))
             ctx["generated_tasks"] = tasks
         elif kind == "skill":
             # create or bump skill
@@ -242,19 +260,24 @@ class WorkflowExecutor:
             try:
                 skill_names = ", ".join([s.get("name") for s in skills if s.get("name")])
                 import json as _json
-                mem_summary = _json.dumps(mem or {}, ensure_ascii=False)[:3000]
+                # Provide a truncated but comprehensive memory JSON for the LLM
+                mem_json = _json.dumps(mem or {}, ensure_ascii=False)
+                mem_summary = mem_json[:6000]
                 prompt = (
-                    "You are a project recommendation assistant. Given a user's current skills "
-                    "and a short diary entry, suggest up to 4 small projects that the user can do "
-                    "to practice or showcase those skills. Use the user's memory when helpful. "
-                    "Return a JSON array (no surrounding text) of objects with keys: id, title, description, estimated_time. Be concise.\n\n"
-                    f"UserMemory: {mem_summary}\nSkills: {skill_names}\nDiary Entry Title: {intake.get('title', '')}\nDiary Entry: {intake.get('description', '')}\n"
-                )
+                    "You are an expert coach and project recommender. Analyze the user's full memory JSON (skills, tasks, hobbies, preferences) "
+                    "and the diary entry. Recommend up to 4 project ideas tailored to the user's demonstrated skills, interests, and growth areas."
+                    " For each recommended project, return a JSON object (no surrounding text) with the following keys:"
+                    " id, title, description, deliverables, success_criteria, estimated_time, required_skills (array), difficulty_level (1-5), and a short rationale linking it to the user's memory."
+                    " The `description` should be 3-6 sentences describing the project goal, suggested approach, and an outline of implementation steps."
+                    " `deliverables` should be a short array of concrete outputs (e.g., 'README', 'demo', 'tests')."
+                    " `success_criteria` should be a short array of measurable acceptance criteria."
+                    " Be specific and practical; do not invent facts not supported by the memory. Return only a JSON array.")
+                prompt = prompt + f"\n\nUserMemory: {mem_summary}\nSkills: {skill_names}\nDiary Entry Title: {intake.get('title', '')}\nDiary Entry: {intake.get('description', '')}\n"
                 resp = self.llm.ChatCompletion.create(
                     model="gpt-3.5-turbo",
                     messages=[{"role": "user", "content": prompt}],
-                    temperature=0.0,
-                    max_tokens=400,
+                    temperature=0.7,
+                    max_tokens=800,
                 )
                 text = resp["choices"][0]["message"]["content"].strip()
                 import json
@@ -262,13 +285,24 @@ class WorkflowExecutor:
                 out = []
                 for i, item in enumerate(parsed[:4]):
                     pid = item.get("id") or self._deterministic_id(f"project:{intake.get('title', '')}:{i}")
-                    out.append({
+                    proj = {
                         "id": pid,
                         "title": str(item.get("title", ""))[:140],
-                        "description": item.get("description", "")[:2000],
+                        # allow description to be longer and detailed
+                        "description": item.get("description", "")[:4000],
                         "estimated_time": item.get("estimated_time", "1-2 weeks"),
+                        "required_skills": item.get("required_skills", []),
+                        "deliverables": item.get("deliverables", []),
+                        "success_criteria": item.get("success_criteria", item.get("acceptance_criteria", [])),
+                        "rationale": item.get("rationale", item.get("evidence", "")),
                         "source": "llm",
-                    })
+                    }
+                    try:
+                        diff = int(item.get("difficulty_level", item.get("difficulty", 2)))
+                    except Exception:
+                        diff = 2
+                    proj["difficulty_level"] = max(1, min(5, diff))
+                    out.append(proj)
                 if out:
                     ctx["recommendations"] = out
                     return ctx
@@ -312,7 +346,20 @@ class WorkflowExecutor:
         mem = ctx.get("memory_snapshot", {"skills": [], "tasks": [], "hobbies": [], "preferences": {}})
         changed = False
         if "generated_tasks" in ctx:
-            mem["tasks"].extend(ctx["generated_tasks"])
+            # sanitize generated tasks before writing
+            cleaned = []
+            for t in ctx["generated_tasks"]:
+                title = (t.get("title") or "").strip().replace("\n", " ")
+                description = (t.get("description") or "").strip().replace("\n", " ")
+                # collapse multiple spaces
+                import re
+                title = re.sub(r"\s+", " ", title)
+                description = re.sub(r"\s+", " ", description)
+                nt = dict(t)
+                nt["title"] = title
+                nt["description"] = description
+                cleaned.append(nt)
+            mem["tasks"].extend(cleaned)
             changed = True
         if "skill_update" in ctx:
             su = ctx["skill_update"]

@@ -26,8 +26,9 @@ export default function TasksDashboard() {
               {tasks.filter(t => t.status !== 'done').map((task) => (
                 <li key={task.id} className="p-3 bg-card rounded shadow-sm flex items-center justify-between">
                   <div>
-                    <div className="font-medium">{task.title}</div>
+                    <div className="font-medium">{task.title} <span className="text-sm text-muted">• {task.type || 'task'}</span></div>
                     <div className="text-sm text-muted">{task.description}</div>
+                    <div className="text-xs text-muted">Level: {task.level !== undefined ? task.level : 'N/A'}</div>
                   </div>
                   <div>
                     <label className="inline-flex items-center space-x-2">

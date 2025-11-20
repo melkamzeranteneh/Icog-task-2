@@ -40,6 +40,7 @@ memory = MemoryStore(MEMORY_PATH)
 # Pass optional llm_client (dispatcher) to the executor; it will
 # use it if present, otherwise fall back to deterministic generators.
 executor = WorkflowExecutor(memory=memory, llm_client=llm_client)
+app.logger.info("Using memory file: %s", MEMORY_PATH)
 
 
 @app.route("/intake", methods=["POST"])
@@ -102,8 +103,47 @@ def list_skills():
 @app.route("/hobbies", methods=["GET"])
 def list_hobbies():
     try:
-        hobbies = memory.load().get("hobbies", [])
-        return jsonify(hobbies)
+        # Load raw memory
+        mem = memory.load()
+        raw_hobbies = mem.get("hobbies", [])
+
+        # If an LLM dispatcher is available, ask it to analyze the full memory
+        # and extract concise hobby names/interests. Otherwise return stored hobbies.
+        if llm_client:
+            try:
+                import json
+                mem_json = json.dumps(mem, ensure_ascii=False)
+                prompt = (
+                    "You are an assistant that extracts a user's hobbies and interests from their stored memory JSON.\n"
+                    "Analyze the memory (skills, tasks, hobbies, preferences) and return a JSON array (no surrounding text) of unique hobby objects with keys: name, notes (short), evidence (short text explaining why you think this is a hobby)."
+                    "Be concise and avoid inventing facts not supported by the memory.\n\n"
+                    f"Memory: {mem_json}\n"
+                )
+                resp = llm_client.ChatCompletion.create(
+                    model="gpt-3.5-turbo",
+                    messages=[{"role": "user", "content": prompt}],
+                    temperature=0.0,
+                    max_tokens=300,
+                )
+                text = resp["choices"][0]["message"]["content"].strip()
+                parsed = json.loads(text)
+                # Normalize to expected shape
+                out = []
+                for i, item in enumerate(parsed[:50]):
+                    name = item.get("name") or item.get("title") or str(item)
+                    out.append({
+                        "id": self._deterministic_id(f"hobby:{name}:{i}") if hasattr(self, '_deterministic_id') else str(i),
+                        "name": name,
+                        "notes": item.get("notes") or item.get("evidence") or "",
+                        "evidence": item.get("evidence", ""),
+                        "source": "llm",
+                    })
+                if out:
+                    return jsonify(out)
+            except Exception:
+                logging.exception("LLM hobby extraction failed; returning stored hobbies")
+
+        return jsonify(raw_hobbies)
     except Exception as exc:
         logging.exception("List hobbies failed")
         return jsonify({"error": str(exc)}), 500
@@ -118,39 +158,6 @@ def get_memory():
         logging.exception("Get memory failed")
         return jsonify({"error": str(exc)}), 500
 
-
-@app.route("/quote", methods=["GET"], endpoint="quote")
-def get_quote():
-    try:
-        mem = memory.load()
-        skills = [s.get("name") for s in mem.get("skills", []) if s.get("name")]
-        skills_str = ", ".join(skills)
-        # Prefer LLM-generated quote when available
-        if llm_client:
-            try:
-                prompt = (
-                    "Produce a short (1-2 sentence) inspirational quote encouraging the user "
-                    "to learn, build, and iterate. Tailor it to the user's skills if available. "
-                    f"Skills: {skills_str}\n\nKeep it fresh and motivating."
-                )
-                resp = llm_client.ChatCompletion.create(
-                    model="gpt-3.5-turbo",
-                    messages=[{"role": "user", "content": prompt}],
-                    temperature=0.8,
-                    max_tokens=60,
-                )
-                text = resp["choices"][0]["message"]["content"].strip()
-                return jsonify({"quote": text})
-            except Exception:
-                # fallthrough to fallback quote
-                logging.exception("LLM quote generation failed")
-
-        # deterministic fallback
-        fallback = "Keep experimenting — small projects lead to big growth."
-        return jsonify({"quote": fallback})
-    except Exception as exc:
-        logging.exception("Quote failed")
-        return jsonify({"error": str(exc)}), 500
 
 
 @app.route("/quote", methods=["GET"])
